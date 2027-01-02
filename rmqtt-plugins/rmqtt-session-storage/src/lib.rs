@@ -977,6 +977,46 @@ impl StorageHandler {
         Self { scx, storage_db, cfg, stored_session_infos, rebuild_tx }
     }
 
+    /// Diagnostic: count what is left in `stored_session_infos` after the
+    /// rebuild pass. All counters must be 0 - the staging map is released by
+    /// `clear_and_shrink` once the pass ends (including skipped/aborted paths).
+    fn log_stored_session_infos_residual(&self) {
+        let mut entries = 0usize;
+        let mut items = 0usize;
+        let mut with_offline = 0usize;
+        let mut offline_msgs = 0usize;
+        let mut inflight_msgs = 0usize;
+        let mut with_subs = 0usize;
+        let mut with_disconnect = 0usize;
+        let mut in_inflight_pids = 0usize;
+        for entry in self.stored_session_infos.iter() {
+            entries += 1;
+            let storeds = entry.value();
+            items += storeds.len();
+            for stored in storeds.iter() {
+                if !stored.offline_messages.is_empty() {
+                    with_offline += 1;
+                    offline_msgs += stored.offline_messages.len();
+                }
+                inflight_msgs += stored.inflight_messages.len();
+                if stored.subs.is_some() {
+                    with_subs += 1;
+                }
+                if stored.disconnect_info.is_some() {
+                    with_disconnect += 1;
+                }
+                in_inflight_pids += stored.in_inflight_pids.len();
+            }
+        }
+        log::info!(
+            "stored_session_infos residual: entries={entries}, items={items}, entry_size_bytes={}, \
+             with_offline_msgs={with_offline}, offline_msgs={offline_msgs}, \
+             inflight_msgs={inflight_msgs}, with_subs={with_subs}, \
+             with_disconnect={with_disconnect}, in_inflight_pids={in_inflight_pids}",
+            std::mem::size_of::<StoredSessionInfo>()
+        );
+    }
+
     //Rebuild offline sessions. Returns `Some(reason)` when broker startup must
     //be aborted (sliding-window timeout ratio exceeded during restore-time
     //re-authentication).
@@ -1206,6 +1246,17 @@ impl StorageHandler {
             }
         }
 
+        // Every staged entry has now been handed over to the consumer, or
+        // skipped (expired / missing listener) / aborted on. Release the
+        // staging map so no empty `StoredSessionInfo` shells survive the
+        // rebuild pass; the diagnostic below asserts entries/items are 0.
+        self.stored_session_infos.clear_and_shrink();
+        debug_assert_eq!(
+            self.stored_session_infos.len(),
+            0,
+            "stored_session_infos must be empty after the rebuild pass"
+        );
+
         let (rebuild_done_tx, rebuild_done_rx) = oneshot::channel::<RebuildResult>();
         let _ = self.rebuild_tx.clone().send(RebuildChanType::Done(rebuild_done_tx)).await;
         let consumer_aborted = match rebuild_done_rx.await {
@@ -1232,6 +1283,7 @@ impl StorageHandler {
         }
 
         let aborted = producer_aborted || consumer_aborted;
+        self.log_stored_session_infos_residual();
         log::info!(
             "offline_sessions_count: {offline_sessions_count}, cost: {:?}, \
              restore_auth_cleared: {auth_cleared}, producer_aborted: {producer_aborted}, \

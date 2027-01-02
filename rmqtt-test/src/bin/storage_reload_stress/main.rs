@@ -919,6 +919,24 @@ fn parse_stages(log: &str) -> Value {
                 }
             }
         }
+        if line.contains("stored_session_infos residual:") {
+            for (key, label) in [
+                ("residual_entries", "entries="),
+                ("residual_items", "items="),
+                ("residual_entry_size_bytes", "entry_size_bytes="),
+                ("residual_with_offline_msgs", "with_offline_msgs="),
+                ("residual_offline_msgs", "offline_msgs="),
+                ("residual_inflight_msgs", "inflight_msgs="),
+                ("residual_with_subs", "with_subs="),
+                ("residual_with_disconnect", "with_disconnect="),
+                ("residual_in_inflight_pids", "in_inflight_pids="),
+            ] {
+                if let Some(rest) = after(line, label) {
+                    let val = rest.split([',', ' ']).next().unwrap_or("").trim();
+                    stages.insert(key.into(), json!(val));
+                }
+            }
+        }
     }
     Value::Object(stages)
 }

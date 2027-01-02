@@ -9,6 +9,12 @@
 //! len: 1`), and reconnecting must yield `session_present = 0` for the
 //! expired session and `session_present = 1` for the live one.
 //!
+//! The restart also asserts that the `BeforeStartup` rebuild pass releases
+//! its staging map: the residual diagnostic logged afterwards
+//! (`stored_session_infos residual: entries=N, items=M, ...`) must report 0
+//! entries and 0 items. Pre-fix the restored session's empty shell stayed in
+//! the DashMap until process exit.
+//!
 //! The broker is self-managed (like the cluster tests) because the harness
 //! broker's stdout/stderr are piped and not persisted, while this test must
 //! read the broker's startup log to assert the load result.
@@ -139,6 +145,37 @@ fn load_logged_session_count(log_file: &PathBuf) -> Result<usize, anyhow::Error>
     Err(anyhow::anyhow!("stored_session_infos len not found in broker log"))
 }
 
+#[inline]
+fn parse_counter(text: &str, label: &str) -> Option<usize> {
+    let idx = text.find(label)?;
+    let rest = &text[idx + label.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
+    }
+}
+
+/// Extract the residual `stored_session_infos` counters logged after the
+/// rebuild pass (`stored_session_infos residual: entries=N, items=M, ...`),
+/// taking the last occurrence in the log (the restart run).
+fn logged_residual_counts(log_file: &PathBuf) -> Result<(usize, usize), anyhow::Error> {
+    let content = std::fs::read_to_string(log_file)?;
+    let mut result = None;
+    for line in content.lines() {
+        if let Some(idx) = line.find("stored_session_infos residual: ") {
+            let rest = &line[idx + "stored_session_infos residual: ".len()..];
+            let entries = parse_counter(rest, "entries=")
+                .ok_or_else(|| anyhow::anyhow!("residual line missing entries=: {line}"))?;
+            let items = parse_counter(rest, "items=")
+                .ok_or_else(|| anyhow::anyhow!("residual line missing items=: {line}"))?;
+            result = Some((entries, items));
+        }
+    }
+    result.ok_or_else(|| anyhow::anyhow!("stored_session_infos residual not found in broker log"))
+}
+
 /// Create one persistent (clean_start = false) session with the given
 /// session-expiry (seconds), subscribe it to a unique topic and disconnect.
 async fn create_session(addr: &str, cid: &str, expiry_secs: u32) -> Result<(), anyhow::Error> {
@@ -205,6 +242,16 @@ async fn run_expired_cleanup() -> Result<(), anyhow::Error> {
     if loaded != 1 {
         return Err(anyhow::anyhow!(
             "expected 1 stored session after restart (expired session pre-filtered), got {loaded}"
+        ));
+    }
+
+    // The rebuild pass must release its staging map: no `stored_session_infos`
+    // entries may remain once the restored sessions are handed over.
+    let (residual_entries, residual_items) = logged_residual_counts(&log_file)?;
+    if residual_entries != 0 || residual_items != 0 {
+        return Err(anyhow::anyhow!(
+            "stored_session_infos still holds {residual_entries} entries / {residual_items} items \
+             after the rebuild pass (expected 0 entries / 0 items)"
         ));
     }
 

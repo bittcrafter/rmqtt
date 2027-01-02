@@ -934,6 +934,19 @@ impl StoredSessionInfos {
         exist
     }
 
+    /// Release every staged session entry and its backing capacity.
+    ///
+    /// `StoredSessionInfos` is only a startup staging area for the
+    /// `BeforeStartup` rebuild pass. Once that pass has handed each session
+    /// over (or skipped/dropped it), the entries must be removed explicitly:
+    /// otherwise the empty `StoredSessionInfo` shells - and the `Basic` /
+    /// `ConnectInfo` they pin - stay alive until process exit.
+    #[inline]
+    pub fn clear_and_shrink(&self) {
+        self.0.clear();
+        self.0.shrink_to_fit();
+    }
+
     #[inline]
     pub fn retain_latests(&mut self) -> Vec<StoredKey> {
         let now = std::time::Instant::now();
