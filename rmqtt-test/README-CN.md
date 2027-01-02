@@ -271,7 +271,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 
 > v3.1 客户端通过 `build_connect_bytes` 手工构造 MQIsdp CONNECT 报文（codec 将协议级别硬编码为 4，对 3.1.1/5.0 正确）。
 
-### functional_v311（204 个用例）— MQTT 3.1.1
+### functional_v311（207 个用例）— MQTT 3.1.1
 
 | 类别 | 用例 |
 |------|------|
@@ -301,6 +301,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 | Issue #580（`issue580-acl-takeover`） | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` —— 被接管会话迟到的 `ClientDisconnected` 不得删除新连接的占位符授权（`%c`/`%u` 的订阅与发布）；mock `rmqtt-auth-http` 把旧会话的 Will 发布 ACL 检查挂起，直到确认新连接已生效；`issue580_acl_takeover_eq_static_control_v311` —— 正控（`eq` 占位符与静态 `static/#` 条目不受影响）；`issue580_acl_tree_no_leak_v311` —— 无状态占位符匹配看门：任何连接都不得向 `rule.topics.tree` 写入占位符分支（只可见静态 `static/#` 对照分支） |
 | Issue #571 ACL 匹配器收尾（自管 broker，1961–1963 / 5461–5463） | `issue571_user_eq_all_is_literal_v311` —— 单独的 `"all"` 是 `User::All`，而 `{ user = { eq = "all" } }` 只匹配字面用户名 `all`；`issue571_deny_ignores_password_superuser_v311` —— `deny` 规则静默忽略 `password` / `superuser`（锁定当前行为）；`issue571_empty_eq_matches_empty_username_v311` —— 空 `eq` 只匹配零长用户名 |
 | Issue #579（`issue579-acl-placeholder` / `issue579-acl-race`） | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` —— 收到 CONNACK 后的首包 SUBSCRIBE/PUBLISH 不得与占位符展开竞态（原始 TCP 流水线 + 普通客户端无等待）；`issue579_disconnect_before_expansion_no_leak_v311` —— 握手期间 abortive close 不得残留占位符树条目；`issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` —— 同 ClientId 接管不产生陈旧 `%u` 树条目或越权；`issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` —— 无状态通配符占位符匹配保持 `+` 不覆盖 `#`、根 `$` 隔离与父级 topic 语义；`issue579_settled_control_v311` 正控 |
+| deny 订阅过滤器相交（私有安全报告 C2 后续） | `security_acl_subscribe_filter_deny_intersects_hash_v311` —— `deny news/+/private` 拒绝相交的 `news/#` 请求，而 `news/headline` 仍被允许、`news/desk/private` 仍被拒绝；`security_acl_subscribe_filter_deny_eq_intersects_hash_v311` —— `deny` 的 `eq other/private` 拒绝 `other/#`，而 `other/headline` 仍被允许；`security_acl_subscribe_filter_deny_placeholder_intersects_hash_v311` —— `deny device/%c/private` 对所属 client id 拒绝 `device/#` 与 `#`，而 `device/other/#` 仍被允许（均在 `issue-acl-wildcard-escalation` 夹具，端口 1942） |
 | 主题深度上限（2027-01-01 私有安全报告） | `topic_depth_subscribe_overflow_v311` —— 10,000 个 `/` 的 SUBSCRIBE 下 broker 不得中止，必须拒绝（或关闭连接），随后以新客户端做发布/订阅存活对照；`topic_depth_retained_despite_max_levels_v311` 与 `topic_depth_will_retained_overflow_v311`（夹具 `topic-depth`，`max_topic_levels = 1000` + retainer）—— 10,000 个 `/` 的保留 PUBLISH / CONNECT 遗嘱必须被拒绝、不得写入保留存储，且 broker 保持存活 |
 
 ### functional_v5（229 个用例）— MQTT 5.0
@@ -387,7 +388,7 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > 与 3 个接管复现全部通过（见下），`topic_alias_v5_over_max` 也在服务端开始执行自己
 > 广播出去的 Topic Alias Maximum 之后转绿。
 
-> **安全报告复现用例（外部报告，2026-12-04、2026-12-13 与 2026-12-15）。** 共 43 个：`functional_v311` 37 个、
+> **安全报告复现用例（外部报告，2026-12-04、2026-12-13 与 2026-12-15）。** 共 47 个：`functional_v311` 40 个、
 > `functional_v5` 5 个、`chaos` 1 个（跨节点那条，自己起两个广播节点），钉住报告结论：`security_acl_placeholder_*`（27 个）证明
 > `%c`/`%u` 的值若恰好是通配级（`+`，末级的 `#`，或 `/` 分段后某段为 `+`）、含 `/`、
 > 级内混有 `+`/`#`（`a+b`）、或缺值/空串，会把"每设备一条"的规则放大/折叠到别人的子树 ——
@@ -407,7 +408,14 @@ fixture（MQTT `1930`–`1940`，gRPC `5400`–`5410`）。
 > `news/#`（以及 `+` 对 `#`、`news/+/+` 对 `news/+/#`），规则 `news/#` 仍须允许更窄的
 > `news/+`、拒绝 `other/#`（`security_acl_subscribe_filter_*_v311`）。**这四个也已修复并通过**：
 > 订阅 ACL 改为判断请求 filter 是否被规则 filter 覆盖（`TopicTree::covers_filter`），
-> 发布 ACL、`eq` 精确条目与占位符展开不变。
+> 发布 ACL、`eq` 精确条目与占位符展开不变。针对 `rmqtt-acl` 插件 `deny` 侧又补了
+> 三个用例：`deny` 订阅规则必须拒绝任何与它相交的请求（`deny news/+/private` 拒绝
+> `news/#`，`{ eq = "other/private" }` 拒绝 `other/#`，`deny device/%c/private`
+> 拒绝 `device/#` 与 `#`），不相交的对照仍被允许
+> （`security_acl_subscribe_filter_deny_intersects_hash_v311`、
+> `_deny_eq_intersects_hash_v311`、`_deny_placeholder_intersects_hash_v311`）。
+> **这三个也已修复并通过**：`allow` 规则继续要求 `covers_filter`，`deny` 规则
+> 改用新增的 `Topics::intersects_filter`。
 > `security_session_takeover_*`（12 个：4 个复现 —— 两个协议的离线接管、在线接管、拒绝后重连
 > —— 加两个协议的 `clean_session = 1` 边界锁、2 个 `*_same_user_control_*` 正向对照、
 > 匿名↔具名一对、密码轮换锁、**重启后由 `rebuild_offline_sessions` 从 sled 重建的会话**，

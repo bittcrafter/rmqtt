@@ -301,7 +301,7 @@ and boundary scenarios:
 > The v3.1 client hand-builds the MQIsdp CONNECT bytes (`build_connect_bytes`)
 > because the codec hard-codes protocol level 4 (correct for 3.1.1/5.0).
 
-### `functional_v311` (204 cases) — MQTT 3.1.1
+### `functional_v311` (207 cases) — MQTT 3.1.1
 
 | Category | Cases |
 |----------|-------|
@@ -331,6 +331,7 @@ and boundary scenarios:
 | Issue #580 (`issue580-acl-takeover`) | `issue580_acl_takeover_sub_c_v311` / `_pub_c_v311` / `_sub_u_v311` / `_pub_u_v311` — a taken-over session's late `ClientDisconnected` must not remove the new connection's placeholder grants (`%c` and `%u`, subscribe and publish); the takeover teardown is deterministically parked on its Will publish ACL check in a mock `rmqtt-auth-http` backend until the new connection is verified; `issue580_acl_takeover_eq_static_control_v311` — controls (`eq` placeholder and static `static/#` entry unaffected); `issue580_acl_tree_no_leak_v311` — stateless placeholder matching guard: no connection may insert a placeholder branch into `rule.topics.tree` (only the static `static/#` control branch is visible) |
 | Issue #571 ACL matcher follow-ups (self-managed brokers, 1961–1963 / 5461–5463) | `issue571_user_eq_all_is_literal_v311` — bare `"all"` is `User::All`, while `{ user = { eq = "all" } }` matches only the literal username `all`; `issue571_deny_ignores_password_superuser_v311` — a `deny` rule silently ignores `password` / `superuser` (current behaviour pinned); `issue571_empty_eq_matches_empty_username_v311` — empty `eq` matches only a zero-length username |
 | Issue #579 (`issue579-acl-placeholder` / `issue579-acl-race`) | `issue579_first_subscribe_race_v311` / `issue579_first_publish_race_v311` / `issue579_first_subscribe_immediate_client_v311` — the first SUBSCRIBE/PUBLISH right after CONNACK must not race placeholder expansion (pipelined raw TCP and immediate client, no settle); `issue579_disconnect_before_expansion_no_leak_v311` — abortive close during handshake must leave no placeholder tree entries; `issue579_tree_residue_not_reclaimed_v311` / `issue579_u_residue_isolation_v311` — no stale `%u` tree entry or over-grant across a same-ClientId takeover; `issue579_placeholder_covers_filter_v311` / `issue579_placeholder_publish_parent_match_v311` — stateless wildcard placeholder matching preserves `+` vs `#`, root `$` isolation and parent-topic semantics; `issue579_settled_control_v311` positive control |
+| Deny subscribe filter intersection (private security report, C2 follow-up) | `security_acl_subscribe_filter_deny_intersects_hash_v311` — `deny news/+/private` refuses the intersecting `news/#` request, while `news/headline` stays granted and `news/desk/private` stays refused; `security_acl_subscribe_filter_deny_eq_intersects_hash_v311` — `deny` `eq other/private` refuses `other/#`, while `other/headline` stays granted; `security_acl_subscribe_filter_deny_placeholder_intersects_hash_v311` — `deny device/%c/private` refuses `device/#` and `#` for the owning client id, while `device/other/#` stays granted (all on the `issue-acl-wildcard-escalation` fixture, port 1942) |
 | Topic depth ceiling (private security report 2027-01-01) | `topic_depth_subscribe_overflow_v311` — a 10,000-slash SUBSCRIBE is refused (or the connection closes) without aborting the broker, followed by a fresh-client pub/sub liveness probe; `topic_depth_retained_despite_max_levels_v311` and `topic_depth_will_retained_overflow_v311` (fixture `topic-depth`, `max_topic_levels = 1000` + retainer) — a retained PUBLISH / CONNECT Will with 10,000 slashes must be rejected, must not be stored as a retained message, and must leave the broker alive |
 
 ### `functional_v5` (229 cases) — MQTT 5.0
@@ -431,7 +432,7 @@ and boundary scenarios:
 > Alias Maximum the Server advertises started being enforced.
 
 > **Security reproductions (external reports, 2026-12-04, 2026-12-13 and 2026-12-15).**
-> Forty-three cases — thirty-seven in `functional_v311`, five in
+> Forty-seven cases — forty in `functional_v311`, six in
 > `functional_v5`, and one in `chaos` (the cross-node case, which owns its two
 > broadcast nodes) — pin the findings.
 > `security_acl_placeholder_*` (27) shows that a `%c` / `%u` value that is a
@@ -465,7 +466,16 @@ and boundary scenarios:
 > (`security_acl_subscribe_filter_*_v311`). **Those four are fixed and pass
 > too**: the subscribe ACL now checks whether the requested filter is covered by
 > a rule filter (`TopicTree::covers_filter`); publish ACL matching, exact `eq`
-> entries and placeholder expansion are unchanged.
+> entries and placeholder expansion are unchanged. A follow-up for the
+> `rmqtt-acl` plugin's `deny` side added three cases: a `deny` subscribe rule
+> must refuse any request whose filter intersects it (`deny news/+/private`
+> refuses `news/#`, `{ eq = "other/private" }` refuses `other/#`,
+> `deny device/%c/private` refuses `device/#` and `#`), while the disjoint
+> controls stay allowed
+> (`security_acl_subscribe_filter_deny_intersects_hash_v311`,
+> `_deny_eq_intersects_hash_v311`, `_deny_placeholder_intersects_hash_v311`).
+> **All three are fixed and pass**: `allow` rules still require
+> `covers_filter`, `deny` rules now use the new `Topics::intersects_filter`.
 > `security_session_takeover_*` (12: four reproductions — offline on
 > both protocol versions, **online**, and "resume after a refusal" — plus the
 > `clean_session = 1` boundary lock on both versions, two

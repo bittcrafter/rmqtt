@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{self, Value};
 use tokio::sync::RwLock;
 
-use rmqtt::topic::is_literal_topic_level;
+use rmqtt::topic::{is_literal_topic_level, Level};
 use rmqtt::{
     hook::Priority,
     trie::TopicTree,
@@ -365,6 +365,9 @@ pub struct Topics {
     /// Static filters only; placeholder templates are matched per request.
     pub tree: Arc<RwLock<TopicTree<()>>>,
     pub placeholders: Vec<String>, //"sensor/%u/ctrl", "sensor/%c/ctrl"
+    /// The same static filters as `tree`, kept parsed for
+    /// [`Topics::intersects_filter`].
+    static_filters: Vec<Topic>,
 }
 
 /// Whether every placeholder that `template` actually uses carries a value
@@ -414,14 +417,10 @@ fn eq_placeholder_matches(template: &str, client_id: &str, username: Option<&str
     t.is_empty()
 }
 
-/// Expands a wildcard placeholder template for `client_id` / `username`.
+/// Expands `%c` / `%u` in a topic template for `client_id` / `username`.
 ///
-/// Returns `None` when the identity cannot be substituted as one literal topic
-/// level, or when the template does not form a valid topic filter.
-fn expand_placeholder_filter(template: &str, client_id: &str, username: Option<&str>) -> Option<Topic> {
-    if !placeholder_values_are_literal(template, client_id, username) {
-        return None;
-    }
+/// Returns `None` when `%u` has no value.
+fn expand_placeholder_string(template: &str, client_id: &str, username: Option<&str>) -> Option<String> {
     // Replace in one pass: a client id or username that happens to contain the
     // other placeholder token (`%u` inside a client id, or `%c` inside a
     // username) must stay literal and never be substituted again.
@@ -434,8 +433,7 @@ fn expand_placeholder_filter(template: &str, client_id: &str, username: Option<&
             tf.push_str(client_id);
             rest = tail;
         } else if let Some(tail) = after.strip_prefix('u') {
-            let un = username?;
-            tf.push_str(un);
+            tf.push_str(username?);
             rest = tail;
         } else {
             tf.push('%');
@@ -443,6 +441,39 @@ fn expand_placeholder_filter(template: &str, client_id: &str, username: Option<&
         }
     }
     tf.push_str(rest);
+    Some(tf)
+}
+
+/// The concrete topic named by an `eq` entry, if every level is literal (no
+/// `+` / `#`). `eq` keeps literal string semantics: only such a value can
+/// stand for a topic name that a requested filter may match.
+fn eq_concrete_topic(eq: &str) -> Option<Topic> {
+    let topic = Topic::from_str(eq).ok()?;
+    let concrete = topic
+        .levels()
+        .iter()
+        .all(|level| matches!(level, Level::Normal(_) | Level::Metadata(_) | Level::Blank));
+    concrete.then_some(topic)
+}
+
+/// Whether an `eq` entry intersects the requested filter: equal strings, or a
+/// concrete topic name matched by the request.
+fn eq_intersects_filter(eq: &str, requested_filter: &str, requested: &Topic) -> bool {
+    if eq == requested_filter {
+        return true;
+    }
+    eq_concrete_topic(eq).is_some_and(|eq_topic| requested.matches_name(&eq_topic))
+}
+
+/// Expands a wildcard placeholder template for `client_id` / `username`.
+///
+/// Returns `None` when the identity cannot be substituted as one literal topic
+/// level, or when the template does not form a valid topic filter.
+fn expand_placeholder_filter(template: &str, client_id: &str, username: Option<&str>) -> Option<Topic> {
+    if !placeholder_values_are_literal(template, client_id, username) {
+        return None;
+    }
+    let tf = expand_placeholder_string(template, client_id, username)?;
     match Topic::from_str(&tf) {
         Ok(topic) => Some(topic),
         Err(e) => {
@@ -532,6 +563,61 @@ impl Topics {
         }
 
         self.tree.read().await.covers_filter(topic_filter, |_| true)
+    }
+
+    /// Checks whether any topic entry of this rule intersects the requested
+    /// SUBSCRIBE filter: at least one topic name is matched by both. `deny`
+    /// rules use this (fail-closed): a subscription that may receive a denied
+    /// topic must be refused.
+    ///
+    /// The semantics match the core `rmqtt::acl::Rule` subscribe deny check:
+    /// static filters use `Topic::intersects` (root `$` isolation, `#` across
+    /// zero or more levels, `+` exactly one level); `eq` keeps literal string
+    /// equality and also matches when its concrete topic name is matched by the
+    /// request; placeholders expand for the current identity. An empty request
+    /// filter only hits `all` or a literal `eq`.
+    pub async fn intersects_filter(
+        &self,
+        topic_filter: &Topic,
+        topic_filter_str: &str,
+        session_id: &Id,
+    ) -> bool {
+        let client_id: &str = &session_id.client_id;
+        let username = session_id.username.as_deref();
+
+        if self.all {
+            return true;
+        }
+
+        for eq in self.eqs.iter() {
+            if eq_intersects_filter(eq.as_str(), topic_filter_str, topic_filter) {
+                return true;
+            }
+        }
+
+        for template in &self.eq_placeholders {
+            if !placeholder_values_are_literal(template, client_id, username) {
+                continue;
+            }
+            if eq_placeholder_matches(template, client_id, username, topic_filter_str) {
+                return true;
+            }
+            if let Some(eq) = expand_placeholder_string(template, client_id, username) {
+                if eq_concrete_topic(&eq).is_some_and(|eq_topic| topic_filter.matches_name(&eq_topic)) {
+                    return true;
+                }
+            }
+        }
+
+        for template in &self.placeholders {
+            if let Some(filter) = expand_placeholder_filter(template, client_id, username) {
+                if filter.intersects(topic_filter) {
+                    return true;
+                }
+            }
+        }
+
+        self.static_filters.iter().any(|filter| filter.intersects(topic_filter))
     }
 }
 
@@ -677,6 +763,7 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
         let mut all = false;
         let eqs = DashSet::default();
         let mut tree: TopicTree<()> = TopicTree::default();
+        let mut static_filters = Vec::new();
         let mut placeholders = Vec::new();
         let mut eq_placeholders = Vec::new();
         match topics_cfg {
@@ -689,7 +776,9 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
                                 validate_placeholder_template(topic)?;
                                 placeholders.push(topic.clone());
                             } else {
-                                tree.insert(&Topic::from_str(topic.as_str())?, ());
+                                let filter = Topic::from_str(topic.as_str())?;
+                                tree.insert(&filter, ());
+                                static_filters.push(filter);
                             }
                         }
                         Value::Object(eq_map) => match eq_map.get("eq") {
@@ -714,6 +803,7 @@ impl std::convert::TryFrom<Option<&serde_json::Value>> for Topics {
             eq_placeholders,
             tree: Arc::new(RwLock::new(tree)),
             placeholders,
+            static_filters,
         })
     }
 }
@@ -995,6 +1085,71 @@ mod tests {
             let covered = rule.topics.covers_filter(&t, topic, &id).await;
             assert_eq!(matched, covered, "filters={filters:?} topic={topic}");
         }
+    }
+
+    async fn intersect_hit(topics: Value, filter: &str, id: &Id) -> bool {
+        let rule = Rule::try_from(&json!(["deny", "all", "subscribe", topics])).unwrap();
+        let topic = Topic::from_str(filter).unwrap_or_else(|_| Topic::from(Vec::new()));
+        rule.topics.intersects_filter(&topic, filter, id).await
+    }
+
+    #[tokio::test]
+    async fn intersects_filter_matrix() {
+        use std::str::FromStr;
+
+        let alice = test_session("alice", Some("user"));
+        for (topics, filter, expect) in [
+            // Static filter: intersection instead of containment.
+            (json!(["a/+/c"]), "a/#", true),
+            (json!(["a/+/c"]), "a/b/c", true),
+            (json!(["a/+/c"]), "a/+/#", true),
+            (json!(["a/+/c"]), "a/b", false),
+            (json!(["a/+/c"]), "b/#", false),
+            // Root `$` isolation in both directions.
+            (json!(["#"]), "$SYS/#", false),
+            (json!(["#"]), "a/#", true),
+            (json!(["$SYS/#"]), "#", false),
+            (json!(["$SYS/#"]), "$SYS/a", true),
+            // `eq`: literal equality, plus a concrete topic matched by the request.
+            (json!([{ "eq": "a/b" }]), "a/#", true),
+            (json!([{ "eq": "a/b" }]), "a/+", true),
+            (json!([{ "eq": "a/b" }]), "a/b", true),
+            (json!([{ "eq": "a/b" }]), "#", true),
+            (json!([{ "eq": "a/b" }]), "a/c", false),
+            (json!([{ "eq": "a/b" }]), "$SYS/#", false),
+            (json!([{ "eq": "$SYS/a" }]), "#", false),
+            (json!([{ "eq": "$SYS/a" }]), "$SYS/#", true),
+            // An `eq` carrying a wildcard character stays a literal string.
+            (json!([{ "eq": "a/+" }]), "a/+", true),
+            (json!([{ "eq": "a/+" }]), "a/b", false),
+            (json!([{ "eq": "a/+" }]), "a/#", false),
+            // Placeholder filters expand for the requesting identity.
+            (json!(["dev/%c/#"]), "dev/#", true),
+            (json!(["dev/%c/#"]), "dev/alice/#", true),
+            (json!(["dev/%c/#"]), "#", true),
+            (json!(["dev/%c/#"]), "dev/bob/#", false),
+            (json!(["dev/%c/#"]), "$SYS/#", false),
+            // Placeholder `eq`: expanded concrete topic matched by the request.
+            (json!([{ "eq": "dev/%c" }]), "dev/#", true),
+            (json!([{ "eq": "dev/%c" }]), "dev/+", true),
+            (json!([{ "eq": "dev/%c" }]), "dev/alice", true),
+            (json!([{ "eq": "dev/%c" }]), "dev/bob/#", false),
+            (json!([{ "eq": "dev/%c" }]), "dev/+/x", false),
+        ] {
+            assert_eq!(
+                intersect_hit(topics.clone(), filter, &alice).await,
+                expect,
+                "topics={topics} filter={filter}"
+            );
+        }
+
+        // A rule without topics is `all`: every request intersects, even an
+        // empty (unparsable) one.
+        let all_rule = Rule::try_from(&json!(["deny", "all", "subscribe"])).unwrap();
+        let empty = Topic::from(Vec::new());
+        assert!(all_rule.topics.intersects_filter(&empty, "", &alice).await);
+        let sys = Topic::from_str("$SYS/#").unwrap();
+        assert!(all_rule.topics.intersects_filter(&sys, "$SYS/#", &alice).await);
     }
 
     #[test]

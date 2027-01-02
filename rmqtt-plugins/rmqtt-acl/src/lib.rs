@@ -9,6 +9,11 @@
 //! the authorization decision. If no rules match, the default action
 //! (allow/deny) applies.
 //!
+//! For a `subscribe` request, an `allow` rule matches when its topic filter
+//! covers the requested filter, while a `deny` rule matches when its topic
+//! filter (or `eq` topic) intersects the requested filter, so a widened
+//! request cannot bypass a `deny` rule and fall through to a later `allow`.
+//!
 //! Each rule specifies:
 //! - `action`: `allow` or `deny`
 //! - `username`: Optional client username match
@@ -208,13 +213,19 @@ impl Handler for AclHandler {
                     if !hit {
                         continue;
                     }
-                    if !rule.topics.covers_filter(&topic, topic_filter, &session.id).await {
+                    let matched = if allow {
+                        rule.topics.covers_filter(&topic, topic_filter, &session.id).await
+                    } else {
+                        rule.topics.intersects_filter(&topic, topic_filter, &session.id).await
+                    };
+                    if !matched {
                         continue;
                     }
                     log::debug!(
-                        "{:?} ClientSubscribeCheckAcl, {}, covers ok: topic_filter: {}",
+                        "{:?} ClientSubscribeCheckAcl, {}, {} ok: topic_filter: {}",
                         session.id,
                         idx,
+                        if allow { "covers" } else { "intersects" },
                         topic_filter
                     );
                     return if allow {

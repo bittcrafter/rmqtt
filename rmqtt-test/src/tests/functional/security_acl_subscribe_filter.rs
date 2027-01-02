@@ -22,6 +22,19 @@
 //! * `security_acl_subscribe_filter_hash_rule_allows_plus_v311` — positive
 //!   control: a rule of `news/#` keeps allowing `news/+` and refusing
 //!   `other/#`.
+//! * `security_acl_subscribe_filter_deny_intersects_hash_v311` — a `deny`
+//!   rule of `news/+/private` must refuse `news/#` (their topics intersect)
+//!   while `news/headline` stays allowed and `news/desk/private` stays refused.
+//! * `security_acl_subscribe_filter_deny_eq_intersects_hash_v311` — a `deny`
+//!   `eq` of `other/private` must refuse `other/#` while `other/headline`
+//!   stays allowed.
+//! * `security_acl_subscribe_filter_deny_placeholder_intersects_hash_v311` — a
+//!   `deny` of `device/%c/private` must refuse `device/#` and `#` for the
+//!   owning client id, while `device/other/#` stays allowed.
+//!
+//! The last three cover the deny side: a `deny` subscribe rule matches when
+//! its filter intersects the requested filter (instead of only when it covers
+//! it), so a widened request cannot slip past the deny to a later allow.
 //!
 //! Fixture: `configs/issue-acl-wildcard-escalation` (MQTT 1942).
 
@@ -52,6 +65,8 @@ const DEEP_USER: &str = "deep";
 const DEEP_PASS: &str = "Deep-3n8p-2026";
 const READER_USER: &str = "reader";
 const READER_PASS: &str = "Read-5q9w-2026";
+const DENY_USER: &str = "denytest";
+const DENY_PASS: &str = "Deny-4x8k-2026";
 
 fn fixture_config() -> Option<PathBuf> {
     Some(crate::tests::fixture_config("issue-acl-wildcard-escalation"))
@@ -326,6 +341,161 @@ impl TestCase for AclSubscribeFilterHashRuleAllowsPlusV311Test {
             }
             if other != Outcome::Refused {
                 bail!("rule `news/#` granted unrelated `other/#` ({other:?})");
+            }
+            Ok(())
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(40)
+    }
+}
+
+/// A `deny` rule of `news/+/private` must refuse the intersecting request
+/// `news/#` while disjoint filters keep their allow.
+pub struct AclSubscribeFilterDenyIntersectsHashV311Test;
+
+impl TestCase for AclSubscribeFilterDenyIntersectsHashV311Test {
+    fn name(&self) -> &str {
+        "security_acl_subscribe_filter_deny_intersects_hash_v311"
+    }
+
+    fn broker_config(&self) -> Option<PathBuf> {
+        fixture_config()
+    }
+
+    fn broker_addr(&self) -> Option<&'static str> {
+        Some(BROKER_ADDR)
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let timeout = ctx.config.connect_timeout;
+        run(self.name(), SUITE_V311, async move {
+            let mut user = connect_v311(BROKER_ADDR, "wild-deny-f", DENY_USER, DENY_PASS, timeout).await?;
+
+            let denied_hash = v311_outcome(&user.subscribe("news/#", QoS::AtLeastOnce).await?)?;
+            let allowed = v311_outcome(&user.subscribe("news/headline", QoS::AtLeastOnce).await?)?;
+            let denied_exact = v311_outcome(&user.subscribe("news/desk/private", QoS::AtLeastOnce).await?)?;
+
+            let _ = user.disconnect().await;
+
+            if denied_hash != Outcome::Refused {
+                bail!(
+                    "deny rule `news/+/private` granted the intersecting request `news/#` \
+                     ({denied_hash:?})"
+                );
+            }
+            if allowed != Outcome::Granted {
+                bail!(
+                    "deny rule `news/+/private` refused the disjoint request `news/headline` \
+                     ({allowed:?})"
+                );
+            }
+            if denied_exact != Outcome::Refused {
+                bail!("deny rule `news/+/private` granted `news/desk/private` ({denied_exact:?})");
+            }
+            Ok(())
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(40)
+    }
+}
+
+/// A `deny` rule with `eq` `other/private` must refuse the wider request
+/// `other/#` because the concrete topic falls under it.
+pub struct AclSubscribeFilterDenyEqIntersectsHashV311Test;
+
+impl TestCase for AclSubscribeFilterDenyEqIntersectsHashV311Test {
+    fn name(&self) -> &str {
+        "security_acl_subscribe_filter_deny_eq_intersects_hash_v311"
+    }
+
+    fn broker_config(&self) -> Option<PathBuf> {
+        fixture_config()
+    }
+
+    fn broker_addr(&self) -> Option<&'static str> {
+        Some(BROKER_ADDR)
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let timeout = ctx.config.connect_timeout;
+        run(self.name(), SUITE_V311, async move {
+            let mut user = connect_v311(BROKER_ADDR, "wild-deny-eq", DENY_USER, DENY_PASS, timeout).await?;
+
+            let denied_hash = v311_outcome(&user.subscribe("other/#", QoS::AtLeastOnce).await?)?;
+            let allowed = v311_outcome(&user.subscribe("other/headline", QoS::AtLeastOnce).await?)?;
+
+            let _ = user.disconnect().await;
+
+            if denied_hash != Outcome::Refused {
+                bail!(
+                    "deny rule eq `other/private` granted the intersecting request `other/#` \
+                     ({denied_hash:?})"
+                );
+            }
+            if allowed != Outcome::Granted {
+                bail!(
+                    "deny rule eq `other/private` refused the disjoint request `other/headline` \
+                     ({allowed:?})"
+                );
+            }
+            Ok(())
+        })
+    }
+
+    fn timeout(&self) -> Duration {
+        Duration::from_secs(40)
+    }
+}
+
+/// A `deny` rule of `device/%c/private` must refuse `device/#` and `#` for the
+/// owning client id while another client's subtree stays allowed.
+pub struct AclSubscribeFilterDenyPlaceholderIntersectsHashV311Test;
+
+impl TestCase for AclSubscribeFilterDenyPlaceholderIntersectsHashV311Test {
+    fn name(&self) -> &str {
+        "security_acl_subscribe_filter_deny_placeholder_intersects_hash_v311"
+    }
+
+    fn broker_config(&self) -> Option<PathBuf> {
+        fixture_config()
+    }
+
+    fn broker_addr(&self) -> Option<&'static str> {
+        Some(BROKER_ADDR)
+    }
+
+    fn execute(&self, ctx: &mut TestContext) -> TestResult {
+        let timeout = ctx.config.connect_timeout;
+        run(self.name(), SUITE_V311, async move {
+            let mut user = connect_v311(BROKER_ADDR, "wild-deny-ph", DENY_USER, DENY_PASS, timeout).await?;
+
+            let denied_hash = v311_outcome(&user.subscribe("device/#", QoS::AtLeastOnce).await?)?;
+            let allowed = v311_outcome(&user.subscribe("device/other/#", QoS::AtLeastOnce).await?)?;
+            let denied_root = v311_outcome(&user.subscribe("#", QoS::AtLeastOnce).await?)?;
+
+            let _ = user.disconnect().await;
+
+            if denied_hash != Outcome::Refused {
+                bail!(
+                    "deny rule `device/%c/private` granted the intersecting request `device/#` \
+                     ({denied_hash:?})"
+                );
+            }
+            if allowed != Outcome::Granted {
+                bail!(
+                    "deny rule `device/%c/private` refused the disjoint request \
+                     `device/other/#` ({allowed:?})"
+                );
+            }
+            if denied_root != Outcome::Refused {
+                bail!(
+                    "deny rule `device/%c/private` granted the intersecting request `#` \
+                     ({denied_root:?})"
+                );
             }
             Ok(())
         })

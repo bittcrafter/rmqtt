@@ -815,6 +815,9 @@ fn build_functional_v311_suite() -> TestSuite {
     suite.add(AclSubscribeFilterPlusRuleGrantsHashV311Test);
     suite.add(AclSubscribeFilterDeepPlusGrantsHashV311Test);
     suite.add(AclSubscribeFilterHashRuleAllowsPlusV311Test);
+    suite.add(AclSubscribeFilterDenyIntersectsHashV311Test);
+    suite.add(AclSubscribeFilterDenyEqIntersectsHashV311Test);
+    suite.add(AclSubscribeFilterDenyPlaceholderIntersectsHashV311Test);
     suite.add(SessionTakeoverUsernameMismatchV311Test);
     suite.add(SessionTakeoverSameUserControlV311Test);
     suite.add(SessionTakeoverCleanStartAllowedV311Test);
