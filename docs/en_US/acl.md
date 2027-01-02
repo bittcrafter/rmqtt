@@ -63,13 +63,16 @@ do not produce a decision.
 
 Subscription semantics: both the file rules of `rmqtt-acl` and the ACL rules carried in authentication plugin
 responses judge a SUBSCRIBE by the **relationship between filters**, not by matching the request as if it were a topic
-name (see "Subscription authorization" in [Access Control List](./perm-list.md)). The details differ between the two:
-a file rule of this plugin (evaluated in writing order) hits only when its filter **covers** the requested filter — for
-`allow` and `deny` rules alike, so `deny a/+/c` does not hit a request for `a/#`; when no file rule hits, the plugin
-refuses the subscription. ACL rules carried by the authentication plugins are evaluated by those plugins as described
-in `perm-list.md`: `allow` requires covering the request, `deny` refuses any intersecting request, and an unmatched or
-uncovered request is left undecided to the rest of the chain, which ends here. When you enable an authentication
-plugin, set this plugin's final rule to `["deny", "all"]` so undecided requests are refused here (fail-closed).
+name (see "Subscription authorization" in [Access Control List](./perm-list.md)). The file rules of this plugin are
+evaluated in writing order and the first hit decides: an `allow` rule hits only when its filter **covers** the
+requested filter (e.g. `allow news/+` does not grant `news/#`); a `deny` rule hits when its filter **intersects** the
+requested filter (e.g. `deny a/+/c` refuses a request for `a/#`, `{ eq = "a/b" }` refuses `a/#` and `a/+`, and
+`deny device/%c/private` refuses `device/#`; `deny #` does not hit `$SYS/#` because of root `$` isolation); `all`
+(such as `["deny", "all"]`) hits every request. When no file rule hits, the plugin refuses the subscription. ACL rules
+carried by the authentication plugins are evaluated by those plugins as described in `perm-list.md`: `allow` requires
+covering the request, `deny` refuses any intersecting request, and an unmatched or uncovered request is left undecided
+to the rest of the chain, which ends here. When you enable an authentication plugin, set this plugin's final rule to
+`["deny", "all"]` so undecided requests are refused here (fail-closed).
 
 
 

@@ -9,6 +9,12 @@
 ## The extra `plus` / `deep` / `reader` accounts cover the regression matrix:
 ## `+` must not cover `#`, `news/+/+` must not cover `news/+/#`, and a rule
 ## written with `#` must keep allowing the narrower `+` filter.
+##
+## The `denytest` account covers the deny-intersection matrix: a `deny`
+## subscribe rule must refuse any request whose filter intersects the denied
+## filter / topic (`deny news/+/private` refuses `news/#`, `deny eq
+## other/private` refuses `other/#`, `deny device/%c/private` refuses
+## `device/#`). The deny rules sit before the broad allow so they decide first.
 
 rules = [
     ["allow", { user = "pub", password = "Pub-pass-2026" }, "connect"],
@@ -21,5 +27,11 @@ rules = [
     ["allow", { user = "plus" }, "subscribe", ["+"]],
     ["allow", { user = "deep" }, "subscribe", ["news/+/+"]],
     ["allow", { user = "reader" }, "subscribe", ["news/#"]],
+    ["allow", { user = "denytest", password = "Deny-4x8k-2026" }, "connect"],
+    ["allow", { user = "denytest" }, "publish", ["news/#", "other/#", "device/#"]],
+    ["deny", { user = "denytest" }, "subscribe", ["news/+/private"]],
+    ["deny", { user = "denytest" }, "subscribe", [{ eq = "other/private" }]],
+    ["deny", { user = "denytest" }, "subscribe", ["device/%c/private"]],
+    ["allow", { user = "denytest" }, "subscribe", ["news/#", "other/#", "device/#"]],
     ["deny", "all"]
 ]

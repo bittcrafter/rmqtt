@@ -82,6 +82,18 @@ rules = [
 
 **`<topics>`**: A list of topic filters. Supports `{ eq = "exact/topic" }` for exact match.
 
+### Subscribe Matching
+
+For a `subscribe` rule, `allow` and `deny` use different hit conditions against the requested filter (rules are still evaluated in writing order and the first hit decides):
+
+- `allow` hits only when the rule's topic filter **covers** the requested filter: every topic name the request may match is also matched by the rule filter. For example, `allow news/+` does not grant `news/#`, while `allow news/#` grants `news/+`.
+- `deny` hits when the rule's topic filter **intersects** the requested filter: at least one topic name is matched by both. For example, `deny news/+/private` refuses a request for `news/#`, `{ eq = "other/private" }` refuses `other/#` and `other/+`, and `deny device/%c/private` refuses `device/#`.
+- `{ eq = "..." }` keeps literal string semantics: it hits when the string equals the requested filter, or when it is a concrete topic name (no wildcard level) matched by the requested filter — so `{ eq = "a/+" }` only hits the literal `a/+` request, not `a/b`.
+- Placeholders `%c` / `%u` are expanded for the requesting identity before matching.
+- Root `$` isolation: `deny #` does not refuse `$SYS/#` (`["deny", "all"]` still refuses every request). When no rule hits, the plugin refuses the subscription.
+
+`publish` rules keep matching the request as a concrete topic name (`is_match`) and are not affected by the subscribe matching above.
+
 ### Config Options
 
 | Option | Type | Default | Description |
