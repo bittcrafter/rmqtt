@@ -39,9 +39,9 @@ use crate::quic::QuinnBiStream;
 use crate::stream::Dispatcher;
 #[cfg(feature = "ws")]
 use crate::ws::WsStream;
+use crate::Result;
 #[cfg(feature = "tls")]
 use crate::TlsCertExtractor;
-use crate::{Error, Result};
 #[allow(unused_imports)]
 use anyhow::{anyhow, Context};
 use nonzero_ext::nonzero;
@@ -838,8 +838,11 @@ impl Listener {
         // `Acceptor::resolve()`, so a silent client cannot stall the listener
         // (security report 2026-12, issue 2).
         let (socket, remote_addr) = tcp_listener.accept().await?;
+        // Non-fatal: on macOS this fails with EINVAL if the peer has
+        // already reset the connection. That is no fault of the listener, and
+        // an error here makes the accept loop pause for a second.
         if let Err(e) = socket.set_nodelay(self.cfg.nodelay) {
-            return Err(Error::from(e));
+            log::debug!("set TCP_NODELAY failed for {remote_addr}: {e}");
         }
         // Enable TCP keepalive so the kernel probes dead peers under NAT black
         // holes (issue #465). Failure is non-fatal: keepalive is best-effort.
@@ -1298,4 +1301,34 @@ fn read_crls(crl_file: &str) -> Result<Vec<CertificateRevocationListDer<'static>
         return Err(anyhow!("no PEM \"X509 CRL\" block found and the file is not DER-encoded"));
     }
     Ok(vec![CertificateRevocationListDer::from(data)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client that resets its connection before it is accepted must not
+    /// look like a fault of the listener: the accept loop pauses on errors.
+    #[tokio::test]
+    async fn accept_survives_connection_reset_by_peer() {
+        let listener =
+            Builder::new().laddr(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).bind().unwrap().tcp().unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let client = std::net::TcpStream::connect(addr).unwrap();
+        socket2::SockRef::from(&client).set_linger(Some(Duration::ZERO)).unwrap();
+        drop(client); // sends RST
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Linux hands out the dead connection too, other systems may drop it;
+        // either way the next client must be accepted without an error.
+        let next = std::net::TcpStream::connect(addr).unwrap();
+        let next_addr = next.local_addr().unwrap();
+        loop {
+            let accepted = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap();
+            if accepted.unwrap().remote_addr == next_addr {
+                break;
+            }
+        }
+    }
 }
